@@ -1,51 +1,45 @@
 # Live Download
 
-Live Download is a Linux download dashboard with an Android companion. The Linux app runs locally on the PC and can share a private, same-network link with the Android app.
+Live Download is a native Linux desktop app with an Android companion. The Linux app opens its own desktop window and does not launch a browser. A small local service lets the phone read download progress and control downloads over the same Wi-Fi network.
 
-## What it can do
+## Features
 
-- Show Steam download and install progress, speed, ETA, and Steam library disk use.
+- Monitor Steam downloads, install progress, transfer speed, ETA, and library disk use.
 - Pause and resume the Steam queue.
 - Search Steam games and send an install request to Steam on the Linux PC.
 - Download direct HTTP and HTTPS links to `~/Downloads`, with pause, resume, and retry.
-- Show total network transfer speed and live disk write speed.
-- Pair an Android phone on the same Wi-Fi and receive completion notifications with a chosen Android notification sound.
+- Show network speed, disk usage, and live disk write speed.
+- Pair an Android phone with a four-digit code and receive completion notifications with a custom sound.
 
-The dashboard reports Steam activity and downloads started in Live Download. Linux does not expose one shared progress feed for downloads owned by unrelated browsers or programs, so those transfers are not included.
+The app reports Steam downloads and downloads started in Live Download. Linux does not provide one shared progress feed for transfers owned by unrelated browsers and programs.
 
 ## Install on Linux
 
-Download the latest `.deb` from the **Build packages** GitHub Actions workflow artifact, then install it:
+Download `live-download_0.2.0_all.deb` from the [GitHub Releases page](https://github.com/tuckerlowson-del/live-download-/releases/latest), then install it:
 
 ```sh
-sudo apt install ./live-download_0.1.0_all.deb
+sudo apt install ./live-download_0.2.0_all.deb
 ```
 
-Open **Live Download** from the desktop app menu. The package needs Python 3, `xdg-utils`, and Steam for Steam controls.
+Open **Live Download** from the desktop app menu. It opens a native window. The package installs Python 3, Tk, and `xdg-utils` dependencies. Steam needs to be running for Steam controls.
 
 ## Pair Android
 
-1. Start Live Download on Linux and open **Share**.
-2. Copy a private pairing link shown there.
-3. Open the Android app, paste the link, and tap **Connect to downloads**. Android can also receive the link through the system share menu.
-4. Allow notifications and choose a completion sound with **Sound**.
+1. Open Live Download on Linux and select **Pair phone**.
+2. On Android, enter one network address and the four-digit access code shown on Linux.
+3. Allow notifications and choose a sound with **Sound**.
 
-Both devices must be on the same local network, and Live Download must remain open on Linux. The pairing link is a private access key. Share it only with devices you trust.
+Both devices need to be on the same Wi-Fi network, and Live Download must stay open on Linux. The code changes when Live Download restarts; the Android app saves its paired connection.
 
 ## Steam controls
 
-Steam needs to be running. The first launch of Live Download enables Steam's local CEF debugging marker. Quit and restart Steam once after installing the app; then queue controls become available. The marker only listens on the Linux PC, not on the network.
+Steam needs to be running. The first launch enables Steam's local CEF debugging marker. Quit and restart Steam once after installing Live Download; then queue controls become available. This marker only listens on the Linux PC.
 
-Choosing **Install** opens Steam's local install flow for that game. Steam may show its normal install confirmation before downloading. Search and install are sent to Steam on the Linux PC even when the button is clicked from Android.
+Choosing **Install** sends the game to Steam on the PC. Steam may show its normal install confirmation first.
 
-## Build artifacts
+## Build
 
-Every push to `main` runs `.github/workflows/build.yml`. It builds:
-
-- `live-download_0.1.0_all.deb` for Linux
-- `live-download-android-debug.apk` for Android 8.0 and later
-
-Both are uploaded as downloadable workflow artifacts. The APK is signed with the Android debug key for direct installation; it is not a Play Store release.
+Every push to `main` builds the Linux `.deb` and Android debug APK. The `v0.2.0` release contains both packages. The APK is signed with the Android debug key for sideloading; it is not a Play Store release.
 
 Build the Linux package locally with:
 
@@ -53,10 +47,8 @@ Build the Linux package locally with:
 ./packaging/build-deb.sh
 ```
 
-## Local run
+Run the native desktop app from source with:
 
 ```sh
-python3 server.py --open
+python3 desktop.py
 ```
-
-The dashboard uses `http://127.0.0.1:8765`. Its network listener and private token are configured for local Wi-Fi access. The token is stored in `~/.config/live-download/lan-access-token` with owner-only permissions.

@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -24,6 +25,13 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.media.RingtoneManager;
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_SOUND = 41;
@@ -31,7 +39,8 @@ public final class MainActivity extends Activity {
     private static final String PREFS = "live_download";
     private LinearLayout root;
     private WebView webView;
-    private EditText pairingInput;
+    private EditText addressInput;
+    private EditText codeInput;
     private String serverUrl;
     private String accessToken;
     private SharedPreferences preferences;
@@ -64,7 +73,16 @@ public final class MainActivity extends Activity {
     private void handleIncomingIntent(Intent intent) {
         if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
         String value = intent.getStringExtra(Intent.EXTRA_TEXT);
-        if (value != null && !value.trim().isEmpty()) connect(value.trim());
+        if (value == null || value.trim().isEmpty()) return;
+        String[] parts = value.trim().split("\\s+");
+        String address = null;
+        String code = null;
+        for (String part : parts) {
+            if (part.startsWith("http://") || part.startsWith("https://")) address = part;
+            if (part.matches("\\d{4}")) code = part;
+        }
+        if (address != null && code != null) pairWithPc(address, code);
+        else connect(value.trim());
     }
 
     private void render() {
@@ -106,28 +124,32 @@ public final class MainActivity extends Activity {
         TextView heading = text("Connect to your PC.", 29, Color.rgb(242, 247, 250), true);
         heading.setPadding(0, dp(11), 0, dp(6));
         content.addView(heading);
-        TextView explanation = text("On Linux, open Live Download, tap Share, and paste one of the private pairing links here. Both devices need to be on the same Wi-Fi network.", 13, Color.rgb(150, 166, 178), false);
+        TextView explanation = text("On Linux, open the Live Download desktop app. Enter a network address and the four-digit code shown under Pair phone. Both devices need to be on the same Wi-Fi network.", 13, Color.rgb(150, 166, 178), false);
         explanation.setLineSpacing(dp(4), 1f);
         content.addView(explanation);
         content.addView(spacer(22));
-        label(content, "PRIVATE PAIRING LINK");
-        pairingInput = new EditText(this);
-        pairingInput.setSingleLine(true);
-        pairingInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        pairingInput.setHint("http://192.168.1.20:8765/#access=...");
-        pairingInput.setHintTextColor(Color.rgb(90, 108, 120));
-        pairingInput.setTextColor(Color.rgb(232, 240, 246));
-        pairingInput.setTextSize(12);
-        pairingInput.setPadding(dp(13), 0, dp(13), 0);
-        pairingInput.setBackground(round(Color.rgb(18, 27, 34), dp(9), Color.rgb(54, 70, 82)));
-        content.addView(pairingInput, new LinearLayout.LayoutParams(-1, dp(48)));
+        label(content, "LINUX PC NETWORK ADDRESS");
+        addressInput = new EditText(this);
+        addressInput.setSingleLine(true);
+        addressInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        addressInput.setHint("http://192.168.1.20:8765");
+        stylePairingInput(addressInput);
+        content.addView(addressInput, new LinearLayout.LayoutParams(-1, dp(48)));
+        label(content, "4-DIGIT ACCESS CODE");
+        codeInput = new EditText(this);
+        codeInput.setSingleLine(true);
+        codeInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        codeInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
+        codeInput.setHint("0000");
+        stylePairingInput(codeInput);
+        content.addView(codeInput, new LinearLayout.LayoutParams(-1, dp(48)));
         Button connect = button("Connect to downloads", true);
         LinearLayout.LayoutParams connectParams = new LinearLayout.LayoutParams(-1, dp(46));
         connectParams.topMargin = dp(12);
         content.addView(connect, connectParams);
-        connect.setOnClickListener(v -> connect(pairingInput.getText().toString()));
+        connect.setOnClickListener(v -> pairWithPc(addressInput.getText().toString(), codeInput.getText().toString()));
 
-        TextView privacy = text("Your link contains a private access key. Keep it on devices you trust. It only works while the Linux dashboard is running.", 10, Color.rgb(125, 143, 155), false);
+        TextView privacy = text("The code is four digits and changes when Live Download restarts. Your phone saves a private connection after pairing.", 10, Color.rgb(125, 143, 155), false);
         privacy.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams privacyParams = new LinearLayout.LayoutParams(-1, -2);
         privacyParams.topMargin = dp(14);
@@ -207,14 +229,80 @@ public final class MainActivity extends Activity {
             if (token == null || token.isEmpty()) throw new IllegalArgumentException("This link has no private access key. Copy a pairing link from the Linux app.");
             serverUrl = uri.getScheme() + "://" + uri.getAuthority();
             accessToken = token;
-            preferences.edit().putString("server", serverUrl).putString("token", accessToken)
-                    .putString("last_items", "{}").putBoolean("snapshot_initialized", false)
-                    .putBoolean("monitoring", true).apply();
-            render();
-            startWatcher();
+            saveConnection();
         } catch (Exception error) {
             Toast.makeText(this, error.getMessage() == null ? "Could not read that pairing link" : error.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void stylePairingInput(EditText input) {
+        input.setHintTextColor(Color.rgb(90, 108, 120));
+        input.setTextColor(Color.rgb(232, 240, 246));
+        input.setTextSize(14);
+        input.setPadding(dp(13), 0, dp(13), 0);
+        input.setBackground(round(Color.rgb(18, 27, 34), dp(9), Color.rgb(54, 70, 82)));
+    }
+
+    private void pairWithPc(String address, String code) {
+        try {
+            String value = address.trim();
+            if (!value.startsWith("http://") && !value.startsWith("https://")) value = "http://" + value;
+            Uri uri = Uri.parse(value);
+            if (!("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) || uri.getHost() == null || uri.getPort() < 1) {
+                throw new IllegalArgumentException("Enter the full network address shown in Live Download.");
+            }
+            String base = uri.getScheme() + "://" + uri.getAuthority();
+            String pin = code.trim();
+            if (!pin.matches("\\d{4}")) throw new IllegalArgumentException("Enter all four digits from the Linux app.");
+            final String target = base;
+            new Thread(() -> {
+                HttpURLConnection connection = null;
+                try {
+                    connection = (HttpURLConnection) new URL(target + "/api/pair").openConnection();
+                    connection.setRequestMethod("POST");
+                    connection.setConnectTimeout(5000);
+                    connection.setReadTimeout(5000);
+                    connection.setDoOutput(true);
+                    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    byte[] body = new JSONObject().put("code", pin).toString().getBytes(StandardCharsets.UTF_8);
+                    try (OutputStream output = connection.getOutputStream()) { output.write(body); }
+                    int status = connection.getResponseCode();
+                    InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+                    ByteArrayOutputStream result = new ByteArrayOutputStream();
+                    if (stream != null) {
+                        try (InputStream input = stream) {
+                            byte[] buffer = new byte[2048];
+                            int read;
+                            while ((read = input.read(buffer)) != -1) result.write(buffer, 0, read);
+                        }
+                    }
+                    JSONObject response = new JSONObject(new String(result.toByteArray(), StandardCharsets.UTF_8));
+                    if (status >= 400) throw new IllegalArgumentException(response.optString("error", "Could not pair with the Linux PC."));
+                    String token = response.optString("token", "");
+                    if (token.isEmpty()) throw new IllegalArgumentException("The Linux PC did not return a connection key.");
+                    runOnUiThread(() -> {
+                        serverUrl = target;
+                        accessToken = token;
+                        saveConnection();
+                    });
+                } catch (Exception error) {
+                    String message = error.getMessage() == null ? "Could not reach the Linux PC." : error.getMessage();
+                    runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
+                } finally {
+                    if (connection != null) connection.disconnect();
+                }
+            }, "live-download-pair").start();
+        } catch (Exception error) {
+            Toast.makeText(this, error.getMessage() == null ? "Could not pair with the Linux PC." : error.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void saveConnection() {
+        preferences.edit().putString("server", serverUrl).putString("token", accessToken)
+                .putString("last_items", "{}").putBoolean("snapshot_initialized", false)
+                .putBoolean("monitoring", true).apply();
+        render();
+        startWatcher();
     }
 
     private void startWatcher() {

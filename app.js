@@ -32,7 +32,7 @@ let toastTimer;
 let pollTimer;
 let refreshing = false;
 let accessToken = '';
-let shareUrls = [];
+let shareAddresses = [];
 
 try {
   const linkToken = new URLSearchParams(location.hash.slice(1)).get('access');
@@ -85,7 +85,7 @@ async function copyText(value) {
     document.body.append(field); field.select();
     document.execCommand('copy'); field.remove();
   }
-  showToast('Private link copied');
+  showToast('Network address copied');
 }
 
 async function loadShareLinks() {
@@ -93,10 +93,10 @@ async function loadShareLinks() {
     const response = await fetch('/api/network', {cache:'no-store'});
     if (!response.ok) return;
     const data = await response.json();
-    shareUrls = data.links || [];
+    shareAddresses = data.addresses || [];
     shareLinks.replaceChildren();
-    shareUrls.forEach((url, index) => {
-      const host = new URL(url).hostname;
+    shareAddresses.forEach((host, index) => {
+      const addressText = `http://${host}:${data.port || 8765}`;
       const row = document.createElement('div');
       row.className = 'share-link-row';
       const address = document.createElement('div');
@@ -104,18 +104,21 @@ async function loadShareLinks() {
       const name = document.createElement('strong');
       name.textContent = `Network address ${index + 1}`;
       const code = document.createElement('code');
-      code.textContent = url;
-      code.title = url;
+      code.textContent = addressText;
+      code.title = addressText;
+      const access = document.createElement('span');
+      access.className = 'share-link-address';
+      access.innerHTML = `<strong>4-digit access code</strong><code>${escapeHtml(data.pairCode || '----')}</code>`;
       const copy = document.createElement('button');
       copy.className = 'button button-blue';
       copy.type = 'button';
-      copy.textContent = 'Copy link';
-      copy.addEventListener('click', () => copyText(url));
+      copy.textContent = 'Copy address';
+      copy.addEventListener('click', () => copyText(addressText));
       address.append(name, code);
-      row.append(address, copy);
+      row.append(address, access, copy);
       shareLinks.append(row);
     });
-    shareButton.hidden = shareUrls.length === 0;
+    shareButton.hidden = shareAddresses.length === 0;
   } catch { shareButton.hidden = true; }
 }
 

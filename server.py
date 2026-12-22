@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
 import base64
 import glob
 import hashlib
@@ -70,9 +69,31 @@ def load_access_token() -> str:
 
 
 ACCESS_TOKEN = load_access_token()
+PAIR_CODE = f"{secrets.randbelow(10_000):04d}"
 LAN_ADDRESSES = network_addresses()
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", *LAN_ADDRESSES}
 BIND_HOST = "0.0.0.0" if LAN_ADDRESSES else HOST
+PAIR_FAILURES: dict[str, tuple[int, float]] = {}
+PAIR_FAILURES_LOCK = threading.Lock()
+
+
+def verify_pair_code(client_ip: str, supplied: str) -> tuple[bool, int]:
+    """Check the short LAN pairing code and throttle guesses by device."""
+    now = time.monotonic()
+    with PAIR_FAILURES_LOCK:
+        attempts, blocked_until = PAIR_FAILURES.get(client_ip, (0, 0.0))
+        if blocked_until > now:
+            return False, max(1, int(blocked_until - now))
+        if hmac.compare_digest(supplied, PAIR_CODE):
+            PAIR_FAILURES.pop(client_ip, None)
+            return True, 0
+        attempts += 1
+        if attempts >= 5:
+            blocked_until = now + 300
+            PAIR_FAILURES[client_ip] = (0, blocked_until)
+            return False, 300
+        PAIR_FAILURES[client_ip] = (attempts, 0.0)
+        return False, 0
 
 
 def cdp_targets() -> list[dict]:
@@ -517,12 +538,18 @@ def status_snapshot() -> dict:
         if overview and overview.get("appid"):
             found = next((item for item in items if item["id"] == str(overview["appid"])), None)
             items = [item for item in items if item["id"] != str(overview["appid"])]
+            steam_percent = max(0.0, min(100.0, float(overview.get("percent", 0) or 0)))
+            # Some Steam client builds expose this field as a 0..1 fraction.
+            if 0 < steam_percent <= 1:
+                steam_percent *= 100
+            manifest_percent = float((found or {}).get("percent", 0) or 0)
+            percent = steam_percent if steam_percent > 0 else manifest_percent
             items.insert(0, {
                 **(found or {}),
                 "id": str(overview["appid"]),
                 "name": overview.get("name") or (found or {}).get("name") or f"Steam app {overview['appid']}",
                 "phase": "Paused" if overview.get("paused") else overview.get("state") or "Downloading",
-                "percent": overview.get("percent", (found or {}).get("percent", 0)),
+                "percent": round(min(100, max(0, percent)), 1),
                 "downloaded": (found or {}).get("downloaded", 0),
                 "total": (found or {}).get("total", 0),
                 "speed": overview.get("bytesPerSecond", 0),
@@ -610,8 +637,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._client_is_local() or host not in ("127.0.0.1", "localhost"):
                 self.send_json({"error": "Open sharing settings from the Steam computer"}, 403)
                 return
-            links = [f"http://{address}:{PORT}/#access={ACCESS_TOKEN}" for address in LAN_ADDRESSES]
-            self.send_json({"addresses": LAN_ADDRESSES, "links": links})
+            self.send_json({"addresses": LAN_ADDRESSES, "port": PORT, "pairCode": PAIR_CODE})
             return
         if path == "/api/status":
             if not self._authorized():
@@ -647,14 +673,36 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request_path = urlsplit(self.path).path
-        if request_path not in ("/api/control", "/api/download"):
+        if request_path not in ("/api/pair", "/api/control", "/api/download"):
             self.send_error(404)
             return
         host_header = self.headers.get("Host", "")
         host = self._request_host()
+        if host not in ALLOWED_HOSTS or host_header.rsplit(":", 1)[-1] != str(PORT):
+            self.send_json({"error": "Request must come from this dashboard"}, 403)
+            return
+        if request_path == "/api/pair":
+            try:
+                length = min(int(self.headers.get("Content-Length", "0")), 4096)
+                data = json.loads(self.rfile.read(length) or b"{}")
+                supplied = str(data.get("code", ""))
+                if not re.fullmatch(r"\d{4}", supplied):
+                    self.send_json({"error": "Enter the four-digit code shown on Linux"}, 400)
+                    return
+                valid, retry_after = verify_pair_code(self.client_address[0], supplied)
+                if retry_after:
+                    self.send_json({"error": "Too many incorrect codes. Try again in five minutes."}, 429)
+                    return
+                if not valid:
+                    self.send_json({"error": "That four-digit code is incorrect"}, 401)
+                    return
+                self.send_json({"ok": True, "token": ACCESS_TOKEN})
+            except Exception as exc:
+                self.send_json({"error": str(exc)[:200]}, 400)
+            return
         origin = urlsplit(self.headers.get("Origin", ""))
         origin_host = (origin.hostname or "").lower()
-        if host not in ALLOWED_HOSTS or host_header.rsplit(":", 1)[-1] != str(PORT) or origin.scheme != "http" or origin.netloc != host_header or origin_host != host:
+        if origin.scheme != "http" or origin.netloc != host_header or origin_host != host:
             self.send_json({"error": "Request must come from this dashboard"}, 403)
             return
         if not self._authorized():
@@ -687,9 +735,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--open", action="store_true", help="open the dashboard in the default browser")
-    args = parser.parse_args()
     # Steam checks this marker when it starts. It only affects the next Steam
     # launch, so we do not interrupt a client update that is already running.
     debug_marker = HOME / ".steam/root/.cef-enable-remote-debugging"
@@ -703,9 +748,7 @@ def main():
     url = f"http://{HOST}:{PORT}"
     print(f"Live Download is available at {url}", flush=True)
     for address in LAN_ADDRESSES:
-        print(f"Same-network access is available at http://{address}:{PORT}/ (pairing link is shown in the dashboard)", flush=True)
-    if args.open:
-        threading.Timer(0.8, lambda: subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)).start()
+        print(f"Same-network access is available at http://{address}:{PORT}/", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
