@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import os
-import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -73,7 +73,15 @@ class LiveDownloadApp:
         if existing is not None:
             if len(str(existing.get("pairCode", ""))) == 4 and str(existing.get("pairCode", "")).isdigit():
                 return
-            raise RuntimeError("An older Live Download service is still running. Close the old app or browser tab, then reopen Live Download.")
+            self._stop_legacy_service()
+            for _ in range(20):
+                try:
+                    network = self._request("GET", "/api/network", timeout=0.3)
+                    if len(str(network.get("pairCode", ""))) == 4:
+                        return
+                except Exception:
+                    break
+                time.sleep(0.1)
         self.owned_server = subprocess.Popen(
             [sys.executable, str(ROOT / "server.py")],
             stdin=subprocess.DEVNULL,
@@ -93,6 +101,27 @@ class LiveDownloadApp:
             time.sleep(0.1)
         self.owned_server.terminate()
         raise RuntimeError("Live Download could not start its local service. Check that port 8765 is free.")
+
+    @staticmethod
+    def _stop_legacy_service():
+        proc_root = Path("/proc")
+        try:
+            entries = list(proc_root.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+                continue
+            try:
+                args = entry.joinpath("cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            has_server = any(arg.endswith(b"/server.py") or arg == b"server.py" for arg in args)
+            if has_server and b"--open" in args:
+                try:
+                    os.kill(int(entry.name), signal.SIGTERM)
+                except OSError:
+                    pass
 
     @staticmethod
     def _request(method: str, path: str, data: dict | None = None, timeout: float = 2.0) -> dict:
