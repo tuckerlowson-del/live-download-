@@ -33,7 +33,8 @@ jobs:
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
 
       - name: Build Android APK
-        run: "$RUNNER_TEMP/gradle-8.10.2/bin/gradle" --project-dir android --no-daemon assembleDebug
+        run: |
+          "$RUNNER_TEMP/gradle-8.10.2/bin/gradle" --project-dir android --no-daemon assembleDebug
 
       - name: Build Linux Debian package
         run: sh packaging/build-deb.sh
