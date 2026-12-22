@@ -59,3 +59,43 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 90
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Publish Live Download v0.1.0')
+    runs-on: ubuntu-latest
+    needs: [linux, android]
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download both packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: live-download-*
+          path: artifacts
+
+      - name: Prepare release files
+        run: |
+          mkdir -p release-assets
+          cp artifacts/live-download-linux-deb/live-download_0.1.0_all.deb release-assets/
+          cp artifacts/live-download-android-debug-apk/app-debug.apk release-assets/live-download_0.1.0_debug.apk
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v0.1.0
+          target_commitish: ${{ github.sha }}
+          name: Live Download v0.1.0
+          body: |
+            First build of Live Download for Linux and Android.
+            
+            The Android APK is a debug build for sideloading.
+          files: |
+            release-assets/live-download_0.1.0_all.deb
+            release-assets/live-download_0.1.0_debug.apk
+          overwrite_files: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
