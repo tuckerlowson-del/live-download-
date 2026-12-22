@@ -9,7 +9,24 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Build Linux Debian package
+        run: sh packaging/build-deb.sh
+
+      - name: Upload Linux package
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-download-linux-deb
+          path: dist/live-download_0.1.0_all.deb
+          if-no-files-found: error
+          retention-days: 90
+
+  android:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -23,9 +40,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-
-      - name: Install Android platform
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
 
       - name: Install Gradle
         run: |
@@ -36,21 +52,10 @@ jobs:
         run: |
           "$RUNNER_TEMP/gradle-8.10.2/bin/gradle" --project-dir android --no-daemon assembleDebug
 
-      - name: Build Linux Debian package
-        run: sh packaging/build-deb.sh
-
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: live-download-android-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 90
-
-      - name: Upload Linux package
-        uses: actions/upload-artifact@v4
-        with:
-          name: live-download-linux-deb
-          path: dist/live-download_0.1.0_all.deb
           if-no-files-found: error
           retention-days: 90
